@@ -72,15 +72,20 @@ def score_reply_with_judge(
     )
     try:
         parsed = llm_client.generate_json(JUDGE_SYSTEM_PROMPT, user_prompt)
-        return validate_judge_json(parsed)
+        res = validate_judge_json(parsed)
+        res["status"] = "ok"
+        res["error"] = None
+        return res
     except (LLMError, LLMResponseError, ValueError, TypeError) as exc:
         return {
-            "relevance": 1,
-            "groundedness": 1,
-            "tone": 1,
-            "helpfulness": 1,
-            "avg_score": 1.0,
-            "short_reason": f"Judge fallback due to error: {exc}",
+            "status": "llm_error",
+            "error": str(exc),
+            "relevance": None,
+            "groundedness": None,
+            "tone": None,
+            "helpfulness": None,
+            "avg_score": None,
+            "short_reason": f"LLM_ERROR: {exc}",
         }
 
 
@@ -239,10 +244,12 @@ def run_full_evaluation(
     agent = SupportAgent(train_df=train_df, config=cfg, llm_client=llm)
 
     y_pred_main: List[str] = []
+    main_statuses: List[str] = []
     main_confs: List[float] = []
     y_pred_esc: List[bool] = []
     reason_codes_list: List[str] = []
     draft_replies: List[str] = []
+    draft_statuses: List[str] = []
     retrieved_ids_list: List[str] = []
     max_sims: List[float] = []
     judge_rows: List[Dict[str, Any]] = []
@@ -250,32 +257,84 @@ def run_full_evaluation(
     for msg in texts:
         out = agent.handle(msg)
         y_pred_main.append(out.intent_prediction.intent)
+        main_statuses.append(out.intent_prediction.status)
         main_confs.append(out.intent_prediction.confidence)
         y_pred_esc.append(out.decision_result.decision == "escalate")
         reason_codes_list.append(",".join(out.decision_result.reason_codes))
         draft_replies.append(out.draft_result.draft_reply)
+        draft_statuses.append(out.draft_result.status)
         retrieved_ids_list.append(",".join(out.draft_result.retrieved_ids))
         max_sims.append(out.draft_result.max_similarity)
 
-        ctx_str = "\n".join(
-            f"- {c.pair_id}: {c.brand_reply}" for c in out.draft_result.retrieved_cases
-        )
-        j_score = score_reply_with_judge(llm, msg, out.draft_result.draft_reply, ctx_str)
+        if out.draft_result.status == "llm_error":
+            j_score = {
+                "status": "llm_error",
+                "error": f"Skipped judge due to draft llm_error: {out.draft_result.error}",
+                "relevance": None,
+                "groundedness": None,
+                "tone": None,
+                "helpfulness": None,
+                "avg_score": None,
+                "short_reason": "Skipped due to draft llm_error.",
+            }
+        else:
+            ctx_str = "\n".join(
+                f"- {c.pair_id}: {c.brand_reply}" for c in out.draft_result.retrieved_cases
+            )
+            j_score = score_reply_with_judge(llm, msg, out.draft_result.draft_reply, ctx_str)
         judge_rows.append(j_score)
 
-    # Compute metrics
+    intent_failed_indices = {i for i, st in enumerate(main_statuses) if st == "llm_error"}
+    draft_failed_indices = {i for i, st in enumerate(draft_statuses) if st == "llm_error"}
+    judge_failed_indices = {i for i, r in enumerate(judge_rows) if r.get("status") == "llm_error"}
+    any_failed_indices = intent_failed_indices | draft_failed_indices | judge_failed_indices
+
+    total_rows = len(golden_df)
+    if total_rows > 0 and (len(any_failed_indices) / total_rows) > 0.05:
+        raise RuntimeError(
+            f"Evaluation aborted: {len(any_failed_indices)}/{total_rows} rows "
+            f"({len(any_failed_indices) / total_rows:.1%}) failed with llm_error (> 5% threshold). "
+            "Fix your LLM setup (API key, model name, or provider) before running evaluation."
+        )
+
+    # Compute metrics (excluding llm_error rows from Main Agent & Judge metrics)
     metrics_a = compute_intent_metrics(y_true_intent, y_pred_a)
     metrics_b = compute_intent_metrics(y_true_intent, y_pred_b)
-    metrics_main = compute_intent_metrics(y_true_intent, y_pred_main)
+
+    valid_intent_idxs = [i for i in range(total_rows) if i not in intent_failed_indices]
+    y_true_main_valid = [y_true_intent[i] for i in valid_intent_idxs]
+    y_pred_main_valid = [y_pred_main[i] for i in valid_intent_idxs]
+    metrics_main = compute_intent_metrics(y_true_main_valid, y_pred_main_valid) if valid_intent_idxs else {
+        "accuracy": 0.0,
+        "macro_f1": 0.0,
+        "per_intent": {},
+    }
+    metrics_main["failed_rows"] = len(intent_failed_indices)
+    metrics_main["evaluated_rows"] = len(valid_intent_idxs)
+
     esc_metrics = compute_escalation_metrics(y_true_esc, y_pred_esc)
 
-    judge_summary = {
-        "mean_relevance": round(float(np.mean([r["relevance"] for r in judge_rows])), 3),
-        "mean_groundedness": round(float(np.mean([r["groundedness"] for r in judge_rows])), 3),
-        "mean_tone": round(float(np.mean([r["tone"] for r in judge_rows])), 3),
-        "mean_helpfulness": round(float(np.mean([r["helpfulness"] for r in judge_rows])), 3),
-        "mean_overall": round(float(np.mean([r["avg_score"] for r in judge_rows])), 3),
-    }
+    valid_judge_rows = [r for r in judge_rows if r.get("status") != "llm_error"]
+    if valid_judge_rows:
+        judge_summary = {
+            "evaluated_rows": len(valid_judge_rows),
+            "failed_rows": len(judge_failed_indices),
+            "mean_relevance": round(float(np.mean([r["relevance"] for r in valid_judge_rows])), 3),
+            "mean_groundedness": round(float(np.mean([r["groundedness"] for r in valid_judge_rows])), 3),
+            "mean_tone": round(float(np.mean([r["tone"] for r in valid_judge_rows])), 3),
+            "mean_helpfulness": round(float(np.mean([r["helpfulness"] for r in valid_judge_rows])), 3),
+            "mean_overall": round(float(np.mean([r["avg_score"] for r in valid_judge_rows])), 3),
+        }
+    else:
+        judge_summary = {
+            "evaluated_rows": 0,
+            "failed_rows": len(judge_failed_indices),
+            "mean_relevance": None,
+            "mean_groundedness": None,
+            "mean_tone": None,
+            "mean_helpfulness": None,
+            "mean_overall": None,
+        }
 
     # Judge sanity check against manual_reply_rating if present
     sanity = {"sample_size": 0, "status": "no_manual_ratings_provided"}
@@ -285,7 +344,7 @@ def run_full_evaluation(
         )
         if valid_mask.any():
             max_n = int(cfg["evaluation"].get("judge_sanity_sample_size", 20))
-            idxs = golden_df[valid_mask].index.tolist()[:max_n]
+            idxs = [i for i in golden_df[valid_mask].index.tolist() if i not in judge_failed_indices][:max_n]
             j_vals = [judge_rows[i]["avg_score"] for i in idxs]
             m_vals = [float(golden_df.loc[i, "manual_reply_rating"]) for i in idxs]
             sanity = compute_judge_sanity_check(j_vals, m_vals)
@@ -297,9 +356,10 @@ def run_full_evaluation(
     save_confusion_matrix_plot(
         y_true_intent, y_pred_b, "Baseline B (TF-IDF + LogReg) Confusion Matrix", results_dir / "confusion_matrix_baseline_b.png"
     )
-    save_confusion_matrix_plot(
-        y_true_intent, y_pred_main, "Main Agent (LLM) Confusion Matrix", results_dir / "confusion_matrix_main_agent.png"
-    )
+    if valid_intent_idxs:
+        save_confusion_matrix_plot(
+            y_true_main_valid, y_pred_main_valid, "Main Agent (LLM) Confusion Matrix", results_dir / "confusion_matrix_main_agent.png"
+        )
 
     # Save comparison table
     comp_df = pd.DataFrame(
@@ -320,6 +380,9 @@ def run_full_evaluation(
             "pred_baseline_a": y_pred_a,
             "pred_baseline_b": y_pred_b,
             "pred_main": y_pred_main,
+            "main_status": main_statuses,
+            "draft_status": draft_statuses,
+            "judge_status": [r.get("status", "ok") for r in judge_rows],
             "main_confidence": main_confs,
             "true_escalate": y_true_esc,
             "pred_escalate": y_pred_esc,
@@ -341,6 +404,11 @@ def run_full_evaluation(
         "provider": llm.provider,
         "model": llm.model,
         "golden_rows": int(len(golden_df)),
+        "total_llm_failed_rows": len(any_failed_indices),
+        "reply_drafting": {
+            "evaluated_rows": total_rows - len(draft_failed_indices),
+            "failed_rows": len(draft_failed_indices),
+        },
         "intent_classification": {
             "baseline_a": metrics_a,
             "baseline_b": metrics_b,

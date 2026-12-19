@@ -22,6 +22,8 @@ class AgentOutput:
     intent_prediction: IntentPrediction
     draft_result: DraftResult
     decision_result: DecisionResult
+    status: str = "ok"
+    error: Optional[str] = None
 
 
 class SupportAgent:
@@ -66,11 +68,13 @@ class SupportAgent:
     def handle(self, customer_message: str) -> AgentOutput:
         """Process a single incoming customer message."""
         intent_pred = self.intent_classifier.predict_one(customer_message)
-        draft_res = self.drafter.draft(customer_message, intent_pred.intent)
+        draft_res = self.drafter.draft(customer_message, intent_pred.intent or "other")
         dec_res = self.decider.decide(customer_message, intent_pred, draft_res)
         return AgentOutput(
             customer_message=customer_message,
             intent_prediction=intent_pred,
             draft_result=draft_res,
             decision_result=dec_res,
+            status=dec_res.status,
+            error=dec_res.error,
         )

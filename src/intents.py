@@ -33,6 +33,8 @@ class IntentPrediction:
     intent: str
     confidence: float
     short_reason: str
+    status: str = "ok"
+    error: Optional[str] = None
 
 
 class KeywordIntentClassifier:
@@ -287,11 +289,12 @@ class LLMIntentClassifier:
             raw_json = self.llm.generate_json(INTENT_SYSTEM_PROMPT, user_prompt)
             return validate_intent_json(raw_json)
         except (LLMError, LLMResponseError) as exc:
-            # Safe fallback so pipeline never crashes on malformed LLM output
             return IntentPrediction(
-                intent="other",
+                intent="",
                 confidence=0.0,
-                short_reason=f"Fallback to other due to LLM error: {exc}",
+                short_reason="",
+                status="llm_error",
+                error=str(exc),
             )
 
     def predict(self, texts: Sequence[str]) -> List[IntentPrediction]:

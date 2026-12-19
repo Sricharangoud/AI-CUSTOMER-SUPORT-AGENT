@@ -19,6 +19,8 @@ class DecisionResult:
     reason_codes: List[str] = field(default_factory=list)
     draft_reply: str = ""
     agent_assist: Optional[Dict[str, Any]] = None
+    status: str = "ok"
+    error: Optional[str] = None
 
 
 CATEGORY_REASON_MAP = {
@@ -63,6 +65,33 @@ class EscalationDecider:
         draft_result: DraftResult,
     ) -> DecisionResult:
         """Evaluate whether to auto_handle or escalate to a human agent."""
+        if intent_pred.status == "llm_error" or draft_result.status == "llm_error":
+            errors = [e for e in (intent_pred.error, draft_result.error) if e]
+            err_msg = " | ".join(errors) if errors else "Unknown LLM error."
+            return DecisionResult(
+                decision="escalate",
+                reason_codes=["LLM_ERROR"],
+                draft_reply=draft_result.draft_reply,
+                status="llm_error",
+                error=err_msg,
+                agent_assist={
+                    "detected_intent": intent_pred.intent or "llm_error",
+                    "confidence": intent_pred.confidence,
+                    "intent_reason": err_msg,
+                    "suggested_reply": draft_result.draft_reply,
+                    "reason_codes": ["LLM_ERROR"],
+                    "retrieved_cases": [
+                        {
+                            "pair_id": c.pair_id,
+                            "customer_text": c.customer_text,
+                            "brand_reply": c.brand_reply,
+                            "similarity": c.similarity,
+                        }
+                        for c in draft_result.retrieved_cases
+                    ],
+                },
+            )
+
         reasons: List[str] = []
         clean_msg = (customer_message or "").strip()
 

@@ -74,6 +74,41 @@ def test_llm_intent_classifier_mock():
     client = LLMClient(provider="mock")
     clf = LLMIntentClassifier(llm_client=client)
     pred = clf.predict_one("Prime Video keeps crashing with error 1060 on my Fire TV.")
+    assert pred.status == "ok"
     assert pred.intent == "technical_problem"
     assert 0.0 <= pred.confidence <= 1.0
     assert len(pred.short_reason) > 0
+
+
+def test_agent_fails_loudly_on_404_error(monkeypatch):
+    import pandas as pd
+    from src.agent import SupportAgent
+    from src.llm_client import LLMError
+
+    client = LLMClient(provider="mock")
+
+    def raise_404(*args, **kwargs):
+        raise LLMError("404 NOT_FOUND. Model models/gemini-2.5-flash is not available.")
+
+    monkeypatch.setattr(client, "generate", raise_404)
+
+    train_df = pd.DataFrame(
+        [
+            {
+                "pair_id": "p1",
+                "customer_text": "My package is late",
+                "brand_reply": "Please DM us your order number.",
+            }
+        ]
+    )
+    agent = SupportAgent(train_df=train_df, llm_client=client)
+    out = agent.handle("Where is my package?")
+
+    assert out.status == "llm_error"
+    assert out.intent_prediction.status == "llm_error"
+    assert out.intent_prediction.intent != "other"
+    assert out.intent_prediction.intent == ""
+    assert out.draft_result.status == "llm_error"
+    assert out.decision_result.decision == "escalate"
+    assert "LLM_ERROR" in out.decision_result.reason_codes
+    assert "404 NOT_FOUND" in (out.error or "")

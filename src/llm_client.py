@@ -93,6 +93,20 @@ class _MockProvider:
         )
 
 
+DEFAULT_PROVIDER_MODELS: Dict[str, str] = {
+    "gemini": "gemini-3.5-flash-lite",
+    "openai": "gpt-4o-mini",
+    "groq": "llama-3.1-8b-instant",
+    "mock": "mock-deterministic-v1",
+}
+
+PROVIDER_MODEL_ENV_VARS: Dict[str, str] = {
+    "gemini": "GEMINI_MODEL",
+    "openai": "OPENAI_MODEL",
+    "groq": "GROQ_MODEL",
+}
+
+
 class LLMClient:
     """Unified LLM client supporting mock, openai, gemini, and groq with caching and retries."""
 
@@ -108,7 +122,7 @@ class LLMClient:
         self.provider = (
             provider or os.getenv("LLM_PROVIDER") or llm_cfg.get("default_provider", "mock")
         ).strip().lower()
-        self.model = model or os.getenv("LLM_MODEL") or llm_cfg.get("models", {}).get(self.provider, "")
+        self.model = self._resolve_model(model=model, llm_cfg=llm_cfg)
         self.temperature = float(llm_cfg.get("temperature", 0.1))
         self.max_tokens = int(llm_cfg.get("max_tokens", 400))
         self.max_retries = int(llm_cfg.get("max_retries", 3))
@@ -119,6 +133,24 @@ class LLMClient:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
         self._client = self._init_provider_client()
+
+    def _resolve_model(self, model: Optional[str], llm_cfg: Dict[str, Any]) -> str:
+        """Resolve model from explicit arg -> provider env var -> LLM_MODEL -> config.yaml -> default."""
+        if model and model.strip():
+            return model.strip()
+        env_var = PROVIDER_MODEL_ENV_VARS.get(self.provider)
+        if env_var:
+            env_val = os.getenv(env_var, "").strip()
+            if env_val:
+                return env_val
+        global_env = os.getenv("LLM_MODEL", "").strip()
+        if global_env:
+            return global_env
+        cfg_key = f"{self.provider}_model"
+        cfg_val = str(llm_cfg.get(cfg_key, "")).strip()
+        if cfg_val:
+            return cfg_val
+        return DEFAULT_PROVIDER_MODELS.get(self.provider, "")
 
     def _init_provider_client(self) -> Any:
         if self.provider == "mock":

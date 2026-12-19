@@ -58,14 +58,16 @@ DEMO_FALLBACK_TRAIN = pd.DataFrame(
 
 
 @st.cache_resource
-def load_agent(provider: str) -> tuple[SupportAgent, bool]:
+def load_agent(provider: str) -> tuple[SupportAgent, bool, bool]:
     cfg = load_config()
     os.environ["LLM_PROVIDER"] = provider
     train_path = resolve_path(cfg["data"]["processed_dir"]) / "train.csv"
+    raw_path = resolve_path(cfg["data"]["raw_path"])
     using_real_data = train_path.exists()
+    raw_exists = raw_path.exists()
     train_df = pd.read_csv(train_path) if using_real_data else DEMO_FALLBACK_TRAIN
     agent = SupportAgent(train_df=train_df, config=cfg)
-    return agent, using_real_data
+    return agent, using_real_data, raw_exists
 
 
 def main() -> None:
@@ -79,11 +81,30 @@ def main() -> None:
         providers = ["mock", "openai", "gemini", "groq"]
         idx = providers.index(default_provider) if default_provider in providers else 0
         provider = st.selectbox("LLM Provider", providers, index=idx)
-        agent, using_real_data = load_agent(provider)
+        agent, using_real_data, raw_exists = load_agent(provider)
+        st.caption(f"Model: `{agent.llm.model}`")
         if using_real_data:
             st.success("Retrieval index: data/processed/train.csv")
         else:
-            st.warning("Using built-in 4-row demo corpus (run scripts/prepare_data.py for full TWCS index).")
+            st.warning("Using 4-row demo corpus (`data/processed/train.csv` missing).")
+
+    if not using_real_data:
+        msg_lines = [
+            "**`data/processed/train.csv` is missing** — currently falling back to the 4-row demo corpus.",
+        ]
+        if not raw_exists:
+            msg_lines.append(
+                "1. Download `twcs.csv` from Kaggle (`thoughtvector/customer-support-on-twitter`) "
+                "and place it at `data/raw/twcs.csv`."
+            )
+        msg_lines.append(
+            "2. Run the data preparation commands:\n"
+            "```bash\n"
+            "python scripts/prepare_data.py --inspect\n"
+            "python scripts/prepare_data.py\n"
+            "```"
+        )
+        st.warning("\n\n".join(msg_lines))
 
     selected_example = st.selectbox("Load an example customer message:", list(EXAMPLE_MESSAGES.keys()))
     default_text = EXAMPLE_MESSAGES[selected_example]
@@ -95,6 +116,10 @@ def main() -> None:
             return
 
         result = agent.handle(customer_msg.strip())
+        if result.status == "llm_error" or result.decision_result.status == "llm_error":
+            st.error(f"LLM unavailable: {result.error}")
+            return
+
         intent_p = result.intent_prediction
         draft_r = result.draft_result
         dec_r = result.decision_result

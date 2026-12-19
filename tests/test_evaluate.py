@@ -103,3 +103,36 @@ def test_metrics_and_end_to_end_eval_pipeline(tmp_path):
 
     sanity = compute_judge_sanity_check([4.0, 3.0], [4.0, 4.0])
     assert sanity["within_1_agreement"] == 1.0
+
+
+def test_evaluation_aborts_when_over_5_percent_llm_errors(tmp_path, monkeypatch):
+    import pytest
+    from src.llm_client import LLMError
+
+    train_df = pd.DataFrame(
+        [
+            {"pair_id": "t1", "customer_text": "My package is late", "brand_reply": "DM us."},
+            {"pair_id": "t2", "customer_text": "Refund my order", "brand_reply": "DM us."},
+        ]
+    )
+    golden_df = pd.DataFrame(
+        [
+            {"pair_id": "g1", "customer_text": "Package is late", "true_intent": "order_delivery", "should_escalate": "no"},
+            {"pair_id": "g2", "customer_text": "Need a refund", "true_intent": "refund_billing", "should_escalate": "yes"},
+        ]
+    )
+
+    client = LLMClient(provider="mock")
+
+    def always_fail(*args, **kwargs):
+        raise LLMError("404 NOT_FOUND")
+
+    monkeypatch.setattr(client, "generate", always_fail)
+
+    with pytest.raises(RuntimeError, match="Evaluation aborted"):
+        run_full_evaluation(
+            golden_df=golden_df,
+            train_df=train_df,
+            results_dir=tmp_path / "results",
+            llm_client=client,
+        )

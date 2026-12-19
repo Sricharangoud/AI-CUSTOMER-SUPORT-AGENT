@@ -31,6 +31,8 @@ class DraftResult:
     retrieved_cases: List[RetrievedCase]
     retrieved_ids: List[str]
     max_similarity: float
+    status: str = "ok"
+    error: Optional[str] = None
 
 
 class ConversationRetriever:
@@ -153,11 +155,14 @@ class ReplyDrafter:
         user_prompt = build_draft_user_prompt(customer_message, intent, cases)
         try:
             reply_text = self.llm.generate(DRAFT_SYSTEM_PROMPT, user_prompt, json_mode=False).strip()
-        except LLMError:
-            # Safe grounded fallback if LLM fails
-            reply_text = (
-                "Thanks for reaching out! We'd like to look into this for you. "
-                "Please send us a DM with more details about your order or issue so our team can assist."
+        except LLMError as exc:
+            return DraftResult(
+                draft_reply="",
+                retrieved_cases=cases,
+                retrieved_ids=retrieved_ids,
+                max_similarity=round(max_sim, 4),
+                status="llm_error",
+                error=str(exc),
             )
 
         return DraftResult(
@@ -165,4 +170,5 @@ class ReplyDrafter:
             retrieved_cases=cases,
             retrieved_ids=retrieved_ids,
             max_similarity=round(max_sim, 4),
+            status="ok",
         )
