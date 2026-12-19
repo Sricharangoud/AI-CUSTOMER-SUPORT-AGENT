@@ -1,0 +1,106 @@
+# AI Customer Support Agent Configuration
+
+project:
+  name: "AI Customer Support Agent"
+  random_seed: 42
+
+data:
+  raw_path: "data/raw/twcs.csv"
+  processed_dir: "data/processed"
+  golden_dir: "data/golden"
+  results_dir: "results"
+  brand_handle: "AmazonHelp"
+  subsample_size: 2500
+  train_ratio: 0.70          # Used for Baseline B training + Retrieval index (no leakage with golden)
+  min_customer_chars: 15
+  max_customer_chars: 600
+
+intents:
+  labels:
+    - order_delivery
+    - refund_billing
+    - account_login
+    - technical_problem
+    - product_question
+    - complaint_feedback
+    - other
+
+retrieval:
+  top_k: 4
+  ngram_range: [1, 2]
+  max_features: 15000
+
+llm:
+  default_provider: "mock"   # Overridden by LLM_PROVIDER env var (mock | openai | gemini | groq)
+  temperature: 0.1
+  max_tokens: 400
+  max_retries: 3
+  retry_base_delay: 1.0
+  cache_dir: ".cache/llm"
+  models:
+    openai: "gpt-4o-mini"
+    gemini: "gemini-2.5-flash"
+    groq: "llama-3.1-8b-instant"
+    mock: "mock-deterministic-v1"
+
+decision:
+  min_intent_confidence: 0.70
+  min_retrieval_similarity: 0.18
+  min_message_chars: 20
+  max_ambiguity_words: 3
+  escalate_intents:
+    - refund_billing
+  sensitive_keywords:
+    legal:
+      - "lawyer"
+      - "attorney"
+      - "lawsuit"
+      - "sue"
+      - "legal action"
+      - "court"
+      - "ftc"
+      - "bbb"
+      - "consumer protection"
+    safety:
+      - "injury"
+      - "injured"
+      - "burn"
+      - "burned"
+      - "fire"
+      - "smoke"
+      - "explode"
+      - "exploded"
+      - "shock"
+      - "choking"
+      - "hazard"
+      - "dangerous"
+    fraud_payment:
+      - "fraud"
+      - "scam"
+      - "unauthorized"
+      - "stolen"
+      - "hacked"
+      - "compromised"
+      - "identity theft"
+      - "chargeback"
+    abusive:
+      - "idiot"
+      - "stupid"
+      - "scammer"
+      - "thief"
+      - "criminals"
+      - "garbage company"
+      - "worst company"
+    very_negative:
+      - "furious"
+      - "outraged"
+      - "unacceptable"
+      - "disgusted"
+      - "never buying again"
+      - "cancel my account"
+      - "rip off"
+      - "ripoff"
+
+evaluation:
+  golden_sample_size: 200
+  judge_sanity_sample_size: 20
